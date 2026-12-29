@@ -88,6 +88,29 @@ class CacheAndHierarchyTest {
         assertEquals("Other account", cache.read(other, "cases-1-2")!!.getString("title"))
         cache.clear(other)
     }
+    @Test fun writeFinishingAfterDisconnectDoesNotRestoreClearedData() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val account = "c".repeat(64)
+        val cache = DeviceCache(app) { key }
+        cache.write(account, "cases-1-2", JSONObject().put("title", "Private"))
+        cache.close(account)
+        cache.write(account, "cases-1-2", JSONObject().put("title", "Late write"))
+        assertNull(cache.read(account, "cases-1-2"))
+        cache.open(account)
+        cache.write(account, "cases-1-2", JSONObject().put("title", "Reconnected"))
+        assertEquals("Reconnected", cache.read(account, "cases-1-2")!!.getString("title"))
+        cache.clear(account)
+    }
+    @Test fun addedResultMovesOneTestBetweenStatusCounts() {
+        val run = JSONObject("""{"passed_count":2,"untested_count":1,"custom_status1_count":0}""")
+        val moved = movedStatusCount(run, 3, 1, emptyMap())
+        assertEquals(3, moved.getInt("passed_count")); assertEquals(0, moved.getInt("untested_count"))
+        assertEquals(1, movedStatusCount(run, 3, 6, mapOf(6 to "custom_status1")).getInt("custom_status1_count"))
+        // Unknown or already empty statuses leave the server's totals alone.
+        assertSame(run, movedStatusCount(run, 3, 9, emptyMap())); assertSame(run, movedStatusCount(run, 5, 1, emptyMap())); assertSame(run, movedStatusCount(run, 1, 1, emptyMap()))
+        assertEquals(2, run.getInt("passed_count"))
+    }
     @Test fun progressUsesEveryStatusAndWorkspaceCustomColors() {
         val item = RailItem(JSONObject("""{"passed_count":109,"failed_count":8,"untested_count":10,"custom_status1_count":2}"""))
         val segments = statusSegments(item, ViewerState(statusNames = mapOf(6 to "custom_status1"), statusColors = mapOf(6 to 0x00AABC)))

@@ -117,6 +117,12 @@ class CaseBrowseRulesTest {
         assertThrows(java.io.IOException::class.java) { runBlocking { allPages(source,"get_cases/1","cases") { loaded += it.items } } }
         assertEquals(1,loaded.size)
     }
+    @Test fun lettersAreNotTreatedAsACaseIdPrefix() {
+        assertTrue(browseCases(listOf(RailItem(JSONObject().put("id", 1).put("title", "Login"))), sections, CaseBrowseOptions(query = "c"), FieldCatalog(), 1).isEmpty())
+        assertEquals(listOf(2), browse(CaseBrowseOptions(query = "C2")).map { it.id })
+        assertEquals(listOf(2), browse(CaseBrowseOptions(query = "2")).map { it.id })
+        assertEquals(listOf(1, 2, 3), browse(CaseBrowseOptions(query = "case")).map { it.id })
+    }
     private fun browse(options: CaseBrowseOptions) = browseCases(items, sections, options, FieldCatalog(), 1)
     private fun counts(options: CaseBrowseOptions) = filteredFolderCounts(items, sections, options, FieldCatalog(), 1)
 }

@@ -29,6 +29,14 @@ internal fun roundedPercent(count: Long, total: Long): Int = if (total <= 0L) 0 
 
 internal val defaultStatusNames = mapOf(1 to "passed", 2 to "blocked", 3 to "untested", 4 to "retest", 5 to "failed")
 internal val defaultStatusColors = mapOf(1 to 0x95D966, 2 to 0xCCCCCC, 3 to 0xF5CD8C, 4 to 0xF0EB75, 5 to 0xF47F8A)
+
+/** Keeps a run's totals in step with a result that was just added, until the server's own counts are loaded. */
+internal fun movedStatusCount(run: JSONObject, from: Int, to: Int, names: Map<Int, String>): JSONObject {
+    fun key(id: Int) = (names[id]?.takeIf { it.isNotBlank() } ?: defaultStatusNames[id])?.let { "${it}_count" }
+    val old = key(from); val new = key(to)
+    if (old == null || new == null || old == new || run.optInt(old) <= 0) return run
+    return JSONObject(run.toString()).put(old, run.optInt(old) - 1).put(new, run.optInt(new) + 1)
+}
 internal data class StatusSegment(val id: Int, val label: String, val count: Int, val rgb: Int)
 internal fun statusSegments(item: RailItem, state: ViewerState): List<StatusSegment> {
     val known = (defaultStatusNames + state.statusNames.filterValues { it.isNotBlank() }).map { (id, name) ->
@@ -143,7 +151,8 @@ internal fun planOverview(plan: JSONObject): JSONObject {
             if (label !in collapsed) {
                 val dates = if (completed) group.sortedByDescending { it.json.optLong("completed_on") }.groupBy {
                     it.json.optLong("completed_on").let { time -> if (time > 0) DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(time * 1000)) else "Completion date unavailable" }
-                } else mapOf("" to group)
+                }.mapValues { (_, rows) -> if (sort == "Date") rows else rows.map { it.rowKey }.toSet().let { keys -> group.filter { it.rowKey in keys } } }
+                else mapOf("" to group)
                 dates.forEach { (date, entries) ->
                     if (date.isNotBlank()) item(key = "$label-$date") { Text(date, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(entries, key = { it.rowKey }) { row ->

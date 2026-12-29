@@ -22,6 +22,8 @@ data class ViewerState(
     val connected: Boolean = false,
     val demo: Boolean = false,
     val site: String = "",
+    /** Host of the saved connection, offered on the sign-in screen when connecting automatically did not work. */
+    val savedSite: String? = null,
     val route: Route = Route(Screen.PROJECTS, "Your projects"),
     val items: List<RailItem> = emptyList(),
     val detail: JSONObject? = null,
@@ -32,6 +34,8 @@ data class ViewerState(
     val resultsRetryMore: Boolean = false,
     val nextOffset: Int? = null,
     val loading: Boolean = false,
+    /** Set on a saved screen that was left before its list had loaded completely. */
+    val interrupted: Boolean = false,
     val error: String? = null,
     val connectionDetails: String? = null,
     val statuses: Map<Int, String> = mapOf(1 to "Passed", 2 to "Blocked", 3 to "Untested", 4 to "Retest", 5 to "Failed"),
@@ -50,10 +54,12 @@ data class ViewerState(
 
 class ViewerModel @JvmOverloads constructor(
     app: Application,
+    storageKey: (() -> javax.crypto.SecretKey)? = null,
     private val sourceFactory: (Credentials) -> RailSource = { RailApi(it) }
 ) : AndroidViewModel(app) {
     var state by mutableStateOf(ViewerState()); private set
-    private val vault = CredentialVault(app)
+    private val vault = CredentialVault(app, storageKey)
+    private var saved: Credentials? = null
     private val prefs = app.getSharedPreferences("preferences", 0)
     var theme by mutableStateOf(prefs.getString("theme", "System") ?: "System"); private set
     private var source: RailSource? = null
@@ -61,7 +67,8 @@ class ViewerModel @JvmOverloads constructor(
     private var resultsJob: Job? = null
     private var account = "demo"
     var editor by mutableStateOf<EditForm?>(null); private set
-    private var catalogLoaded = false
+    private val lookups = mutableMapOf<String, List<RailItem>>()
+    private val deniedLookups = mutableSetOf<String>()
     private val caseBrowseStore = CaseBrowseStore(app)
     private var casePreferences by mutableStateOf<Map<String, CaseBrowseOptions>>(emptyMap())
     private fun casePreferenceKey() = "$account:${state.route.project}:${state.route.suite}"
@@ -74,32 +81,54 @@ class ViewerModel @JvmOverloads constructor(
     private val history = mutableListOf<Route>()
     private val snapshots = mutableMapOf<String, ViewerState>()
     private val caseCache = mutableMapOf<String, CaseSnapshot>()
-    private val deviceCache = DeviceCache(app)
+    private val deviceCache = DeviceCache(app, storageKey)
     private fun Route.cacheKey() = "${screen.name}-$project-$id-$suite-${if (screen == Screen.CASE) item?.id ?: 0 else 0}"
     private fun Route.caseKey() = "cases-$project-$suite"
     private fun restore(snapshot: ViewerState) = snapshot.copy(catalog = state.catalog, favourites = state.favourites,
-        loading = false, resultsLoading = false, error = null, notice = null)
+        loading = false, interrupted = false, resultsLoading = false, error = null, notice = null)
+    /** A list that was still loading, or had failed, is loaded again when Back returns to it. */
+    private fun leaveScreen() {
+        job?.cancel()
+        resultsJob?.cancel()
+        snapshots[state.route.cacheKey()] = state.copy(loading = false, interrupted = state.loading || state.error != null)
+    }
     private suspend fun persist(scope: String, json: JSONObject) {
         if (state.demo) { state = state.copy(cacheNotice = "Kept for this demo session"); return }
-        try { withContext(Dispatchers.IO) { deviceCache.write(account, scope, json) } }
+        val owner = account
+        try { withContext(Dispatchers.IO) { deviceCache.write(owner, scope, json) } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { state = state.copy(cacheNotice = "Device storage unavailable; this list is kept for this session.") }
     }
     val canGoBack get() = history.isNotEmpty()
+    /** TestRail rejects new results once a run is closed. */
+    val runClosed get() = history.lastOrNull { it.screen == Screen.TESTS }?.item?.json?.optBoolean("is_completed") == true
 
     init {
         job = viewModelScope.launch {
             state = state.copy(loading = true)
             try {
-                val saved = withContext(Dispatchers.IO) { vault.read() }
-                state = state.copy(loading = false)
-                if (saved != null) connect(saved.site, saved.email, saved.key, remember = false)
+                saved = withContext(Dispatchers.IO) { vault.read() }
+                state = state.copy(loading = false, savedSite = savedSite())
+                reconnect()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { state = state.copy(loading = false, error = "Your saved connection could not be unlocked. Please sign in again.") }
         }
     }
 
     fun chooseTheme(value: String) { theme = value; prefs.edit { putString("theme", value) } }
+
+    private fun savedSite() = saved?.site?.removePrefix("https://")
+    private fun accountOf(credentials: Credentials) = MessageDigest.getInstance("SHA-256")
+        .digest("${credentials.site}|${credentials.email}".toByteArray()).joinToString("") { "%02x".format(it) }
+
+    fun reconnect() { saved?.let { connect(it.site, it.email, it.key, remember = false) } }
+
+    fun forgetSaved() {
+        vault.clear()
+        saved?.let { deviceCache.close(accountOf(it)) }
+        saved = null
+        state = state.copy(savedSite = null, error = null, connectionDetails = null)
+    }
 
     fun connect(site: String, email: String, key: String, remember: Boolean = true) {
         job?.cancel()
@@ -112,14 +141,16 @@ class ViewerModel @JvmOverloads constructor(
                 val projects = api.page("get_projects", "projects")
                 val statusItems = api.page("get_statuses", "statuses").items
                 val statuses = statusItems.associate { it.id to it.json.text("label").ifBlank { it.json.text("name") } }
-                catalogLoaded = false
-                if (remember) withContext(Dispatchers.IO) { vault.save(credentials) }
+                if (remember) {
+                    withContext(Dispatchers.IO) { vault.save(credentials) }
+                    // Only one connection is kept, so data cached for a replaced one would never be removed.
+                    saved?.let(::accountOf)?.takeIf { it != accountOf(credentials) }?.let(deviceCache::close)
+                    saved = credentials
+                }
                 source = api
-                account = MessageDigest.getInstance("SHA-256").digest("${credentials.site}|${credentials.email}".toByteArray()).joinToString("") { "%02x".format(it) }
-                history.clear()
-                snapshots.clear()
-                caseCache.clear()
-                casePreferences = emptyMap()
+                account = accountOf(credentials)
+                deviceCache.open(account)
+                clearSession()
                 state = ViewerState(connected = true, site = credentials.site.removePrefix("https://"), items = projects.items,
                     nextOffset = projects.nextOffset, statuses = statuses, favourites = favourites(),
                     statusColors = statusItems.filter { it.json.has("color_medium") }.associate { it.id to it.json.optInt("color_medium") },
@@ -133,33 +164,38 @@ class ViewerModel @JvmOverloads constructor(
         }
     }
 
-    fun demo() {
-        job?.cancel()
-        resultsJob?.cancel()
-        catalogLoaded = false
-        source = DemoSource()
-        account = "demo"
+    private fun clearSession() {
         history.clear()
         snapshots.clear()
         caseCache.clear()
+        lookups.clear()
+        deniedLookups.clear()
         casePreferences = emptyMap()
+    }
+
+    fun demo() {
+        job?.cancel()
+        resultsJob?.cancel()
+        source = DemoSource()
+        account = "demo"
+        clearSession()
         state = ViewerState(connected = true, demo = true, site = "Demo workspace", favourites = favourites())
         load()
     }
 
+    /** Leaving the demo keeps a saved connection; disconnecting a workspace removes it with its cached data. */
     fun disconnect() {
         job?.cancel()
         resultsJob?.cancel()
-        vault.clear()
-        if (account != "demo") deviceCache.clear(account)
+        if (!state.demo) {
+            vault.clear()
+            saved = null
+            deviceCache.close(account)
+        }
         source = null
-        history.clear()
-        snapshots.clear()
-        caseCache.clear()
-        casePreferences = emptyMap()
-        catalogLoaded = false
+        clearSession()
         editor = null
-        state = ViewerState()
+        state = ViewerState(savedSite = savedSite())
     }
 
     private fun favourites() = prefs.getStringSet("favourites.$account", emptySet())?.toSet() ?: emptySet()
@@ -212,9 +248,7 @@ class ViewerModel @JvmOverloads constructor(
         }
     }
     private fun navigate(route: Route) {
-        job?.cancel()
-        resultsJob?.cancel()
-        snapshots[state.route.cacheKey()] = state.copy(loading = false)
+        leaveScreen()
         history.add(state.route)
         state = snapshots[route.cacheKey()]?.let(::restore)?.copy(route = route)
             ?: state.copy(route = route, items = emptyList(), detail = null, nextOffset = null, error = null,
@@ -224,12 +258,10 @@ class ViewerModel @JvmOverloads constructor(
     }
     fun back() {
         if (history.isEmpty()) return
-        job?.cancel()
-        resultsJob?.cancel()
-        snapshots[state.route.cacheKey()] = state.copy(loading = false)
+        leaveScreen()
         val route = history.removeAt(history.lastIndex)
         val saved = snapshots[route.cacheKey()]
-        if (saved != null) state = restore(saved).copy(route = saved.route)
+        if (saved != null) { state = restore(saved).copy(route = saved.route); if (saved.interrupted) load() }
         else { state = state.copy(route = route, items = emptyList(), detail = null, nextOffset = null, error = null); load() }
     }
     fun load(more: Boolean = false, force: Boolean = false) {
@@ -241,7 +273,7 @@ class ViewerModel @JvmOverloads constructor(
         job = viewModelScope.launch {
             state = state.copy(loading = true, error = null, resultsLoading = false)
             try {
-                if (route.screen == Screen.CASE) ensureCatalog(api)
+                if (route.screen == Screen.CASE) ensureCatalog(api, route.project)
                 when (route.screen) {
                     Screen.CASES -> {
                         val key = route.caseKey()
@@ -267,24 +299,24 @@ class ViewerModel @JvmOverloads constructor(
                         state = state.copy(items = synced.items, loading = false, casesComplete = true, nextOffset = null,
                             cacheNotice = "Up to date · Saved on device")
                         persist(key, synced.json())
-                        ensureCatalog(api)
+                        ensureCatalog(api, route.project)
                     }
                     Screen.RUNS -> {
-                        val rows = mutableListOf<RailItem>()
-                        allPages(api, "get_runs/${route.project}", "runs") { page ->
-                            rows += page.items; state = state.copy(items = rows.toList())
-                        }
-                        allPages(api, "get_plans/${route.project}", "plans") { page ->
-                            rows += page.items.map { it.asKind("plan") }; state = state.copy(items = rows.toList())
-                        }
-                        state = state.copy(items = rows, nextOffset = null, loading = false)
+                        // Keyed rows: a run created while loading shifts the last run of one page onto the next.
+                        val rows = linkedMapOf<String, RailItem>()
+                        fun add(items: List<RailItem>) { items.forEach { rows[it.rowKey] = it }; state = state.copy(items = rows.values.toList()) }
+                        allPages(api, "get_runs/${route.project}", "runs") { page -> add(page.items) }
+                        allPages(api, "get_plans/${route.project}", "plans") { page -> add(page.items.map { it.asKind("plan") }) }
+                        state = state.copy(nextOffset = null, loading = false)
                     }
                     Screen.TESTS -> {
-                        val key = "tests-${route.project}-${route.id}"
-                        val disk = if (!more && !force && !state.demo) withContext(Dispatchers.IO) { deviceCache.read(account, key) } else null
-                        val cachedRun = disk?.optJSONObject("run") ?: snapshots[route.cacheKey()]?.route?.item?.json
-                        val cachedItems = disk?.optJSONArray("items")?.items() ?: state.items
-                        val cachedNext = if (disk != null) disk.optInt("next").takeIf { it > 0 } else state.nextOffset
+                        val key = testsKey(route)
+                        // This session's list comes first: it includes edits that may still be on their way to the device copy.
+                        val memory = if (more || force) null else snapshots[route.cacheKey()]?.takeIf { !it.interrupted && it.items.isNotEmpty() }
+                        val disk = if (!more && !force && memory == null && !state.demo) withContext(Dispatchers.IO) { deviceCache.read(account, key) } else null
+                        val cachedRun = memory?.route?.item?.json ?: disk?.optJSONObject("run")
+                        val cachedItems = memory?.items ?: disk?.optJSONArray("items")?.items() ?: state.items
+                        val cachedNext = if (disk != null) disk.optInt("next").takeIf { it > 0 } else (memory ?: state).nextOffset
                         if (!more && !force && cachedItems.isNotEmpty()) state = state.copy(items = cachedItems, nextOffset = cachedNext, cacheNotice = "Saved on device · Checking run…")
                         val freshRun = api.detail("get_run/${route.id}")
                         // Keep server closure authoritative even if loading its test page fails.
@@ -296,8 +328,9 @@ class ViewerModel @JvmOverloads constructor(
                         } else {
                             val page = api.page("get_tests/${route.id}", "tests", offset)
                             val rows = if (more) (state.items + page.items).distinctBy { it.id } else page.items
+                            snapshots.remove(route.cacheKey())
                             state = state.copy(route = route.copy(item = RailItem(freshRun)), items = rows, nextOffset = page.nextOffset, loading = false, cacheNotice = "Saved on device")
-                            persist(key, JSONObject().put("run", freshRun).put("items", org.json.JSONArray(rows.map { it.json })).put("next", page.nextOffset))
+                            persist(key, testsJson(freshRun, rows, page.nextOffset))
                         }
                     }
                     Screen.PROJECT -> state = state.copy(loading = false)
@@ -309,19 +342,11 @@ class ViewerModel @JvmOverloads constructor(
                         val plan = api.detail("get_plan/${route.id}")
                         state = state.copy(loading = false, items = planRuns(plan), detail = planOverview(plan), nextOffset = null)
                     }
-                    else -> {
-                        val (endpoint, collection) = when (route.screen) {
-                            Screen.PROJECTS -> "get_projects" to "projects"
-                            Screen.RUNS -> "get_runs/${route.project}" to "runs"
-                            Screen.SUITES -> "get_suites/${route.project}" to "suites"
-                            Screen.CASES -> ("get_cases/${route.project}" + if (route.suite > 0) "&suite_id=${route.suite}" else "") to "cases"
-                            Screen.TESTS -> "get_tests/${route.id}" to "tests"
-                            else -> error("Unsupported screen")
-                        }
-                        val page = api.page(endpoint, collection, offset)
-                        val updatedRoute = if (route.screen == Screen.TESTS && !more) route.copy(item = RailItem(api.detail("get_run/${route.id}"))) else route
+                    Screen.PROJECTS, Screen.SUITES -> {
+                        val page = if (route.screen == Screen.SUITES) api.page("get_suites/${route.project}", "suites", offset)
+                            else api.page("get_projects", "projects", offset)
                         val items = if (more) (state.items + page.items).distinctBy { it.id } else page.items
-                        state = state.copy(route = updatedRoute, loading = false, items = items, nextOffset = page.nextOffset)
+                        state = state.copy(loading = false, items = items, nextOffset = page.nextOffset)
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -329,17 +354,25 @@ class ViewerModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun ensureCatalog(api: RailSource) {
-        if (catalogLoaded) return
-        suspend fun optional(endpoint: String): List<RailItem> = try { api.page(endpoint, endpoint.removePrefix("get_")).items }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+    /** Names are optional. An answer or a refusal is kept for the session; a failed request is tried again on the next screen. */
+    private suspend fun ensureCatalog(api: RailSource, project: Int) {
+        suspend fun optional(endpoint: String): List<RailItem> = lookups[endpoint] ?: try {
+            val rows = mutableListOf<RailItem>()
+            allPages(api, endpoint, endpoint.substringBefore('/').removePrefix("get_")) { rows += it.items }
+            rows.also { lookups[endpoint] = it }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (e is RailApiException && e.status in 400..499 && e.status != 429) { deniedLookups += endpoint; lookups[endpoint] = emptyList() }
+            emptyList()
+        }
         val types = optional("get_case_types").associate { it.id to it.title }
         val priorities = optional("get_priorities").associate { it.id to it.title }
-        val users = optional("get_users").associate { it.id to it.title }
+        // Only administrators may list every user; everyone else has to ask for one project.
+        val everyone = optional("get_users")
+        val users = (if ("get_users" in deniedLookups) optional("get_users/$project") else everyone).associate { it.id to it.title }
         val fields = optional("get_case_fields").map { it.json }
         val results = optional("get_result_fields").map { it.json }
         state = state.copy(catalog = FieldCatalog(types, priorities, users, fields, results))
-        catalogLoaded = true
     }
 
     fun beginEdit(kind: EditKind) {
@@ -350,7 +383,7 @@ class ViewerModel @JvmOverloads constructor(
         job = viewModelScope.launch {
             state = state.copy(loading = true, error = null, notice = null)
             try {
-                ensureCatalog(api)
+                ensureCatalog(api, route.project)
                 val catalog = state.catalog
                 val id = when (kind) { EditKind.CASE -> route.id; EditKind.RUN -> route.id; EditKind.RESULT -> route.item?.id ?: error("Open a test in a run to add a result.") }
                 val original = when (kind) {
@@ -399,7 +432,7 @@ class ViewerModel @JvmOverloads constructor(
                 val endpoint = when (form.kind) { EditKind.RESULT -> "add_result"; EditKind.CASE -> "update_case"; EditKind.RUN -> "update_run" }
                 val updated = api.write("$endpoint/${form.id}", payload)
                 editor = null
-                updateCachedEdit(form, updated)
+                val writes = updateCachedEdit(form, updated)
                 when (form.kind) {
                     EditKind.CASE -> {
                         val item = state.route.item?.let { old ->
@@ -420,14 +453,31 @@ class ViewerModel @JvmOverloads constructor(
                         loadResults()
                     }
                 }
-            } catch (e: Exception) {
-                val uncertain = e !is RailApiException
-                editor = form.copy(error = if (uncertain) "The save could not be confirmed. Close this form and refresh TestRail before trying again to avoid a duplicate." else if ((e as? RailApiException)?.status == 400) "TestRail rejected these values. Check required fields, status and field formats." else friendly(e), uncertain = uncertain)
+                // Storage comes last: it suspends, and the screen may change meanwhile.
+                writes.forEach { (key, json) -> persist(key, json) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                val notSent = e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.NoRouteToHostException || e is javax.net.ssl.SSLHandshakeException
+                // A server or gateway error can arrive after the change was stored.
+                val uncertain = if (e is RailApiException) e.status >= 500 else !notSent
+                editor = form.copy(uncertain = uncertain, error = when {
+                    uncertain -> "The save could not be confirmed. Close this form and refresh TestRail before trying again to avoid a duplicate. You can still copy your text."
+                    notSent -> "${friendly(e)} Nothing was sent, and your changes are still here."
+                    (e as? RailApiException)?.status == 400 -> "TestRail rejected these values. Check required fields, status and field formats."
+                    else -> friendly(e)
+                })
             }
         }
     }
 
-    private suspend fun updateCachedEdit(form: EditForm, updated: JSONObject) {
+    /** Applies a saved edit to every open list and returns the device-cache entries that changed with it. */
+    private fun updateCachedEdit(form: EditForm, updated: JSONObject): List<Pair<String, JSONObject>> {
+        val writes = mutableListOf<Pair<String, JSONObject>>()
+        val run = history.lastOrNull { it.screen == Screen.TESTS }?.id
+        val plan = history.lastOrNull { it.screen == Screen.PLAN }?.id
+        val from = state.route.item?.status ?: 0
+        val to = if (form.kind == EditKind.RESULT && !updated.isNull("status_id")) updated.optInt("status_id") else from
+        fun recounted(old: JSONObject) = if (form.kind == EditKind.RESULT) movedStatusCount(old, from, to, state.statusNames) else old
         fun merged(old: RailItem, keepId: Boolean = false) = RailItem(JSONObject(old.json.toString()).apply {
             updated.keys().forEach { key -> if (!keepId || key != "id") put(key, updated.get(key)) }
         })
@@ -438,27 +488,38 @@ class ViewerModel @JvmOverloads constructor(
                 form.kind == EditKind.CASE && saved.route.screen == Screen.TESTS && old.json.optInt("case_id") == form.id -> merged(old, true)
                 form.kind == EditKind.RUN && saved.route.screen in listOf(Screen.RUNS, Screen.PLAN) && !old.isPlan && old.id == form.id -> merged(old)
                 form.kind == EditKind.RESULT && saved.route.screen == Screen.TESTS && old.id == form.id && !updated.isNull("status_id") -> RailItem(JSONObject(old.json.toString()).put("status_id", updated.optInt("status_id")))
+                form.kind == EditKind.RESULT && saved.route.screen in listOf(Screen.RUNS, Screen.PLAN) && old.id == (if (old.isPlan) plan else run) -> RailItem(recounted(old.json))
                 else -> old
             } }
             val route = if (form.kind == EditKind.RUN && saved.route.screen == Screen.TESTS && saved.route.id == form.id)
-                saved.route.copy(title = updated.text("name"), item = RailItem(updated)) else saved.route
+                saved.route.copy(title = updated.text("name"), item = RailItem(updated))
+                else if (saved.route.screen == Screen.TESTS && saved.route.id == run && saved.route.item != null) saved.route.copy(item = RailItem(recounted(saved.route.item.json)))
+                else saved.route
             val detailRoute = if (form.kind == EditKind.RESULT && route.screen == Screen.CASE && route.item?.id == form.id && !updated.isNull("status_id"))
                 route.copy(item = RailItem(JSONObject(route.item.json.toString()).put("status_id", updated.optInt("status_id")))) else route
-            snapshots[key] = saved.copy(items = rows, route = detailRoute)
+            val detail = if (saved.route.screen == Screen.PLAN && saved.route.id == plan) saved.detail?.let(::recounted) else saved.detail
+            snapshots[key] = saved.copy(items = rows, route = detailRoute, detail = detail)
+            // Reopening a run reads the device copy first, which would otherwise bring the old title or status back.
+            if (!state.demo && saved.route.screen == Screen.TESTS && rows.zip(saved.items).any { (new, old) -> new !== old })
+                writes += testsKey(saved.route) to testsJson(detailRoute.item?.json, rows, saved.nextOffset)
         }
         if (form.kind == EditKind.CASE) caseCache.keys.toList().forEach { key ->
             val saved = caseCache.getValue(key)
             if (saved.items.any { it.id == form.id }) {
                 val changed = saved.copy(items = saved.items.map { if (it.id == form.id) merged(it) else it })
                 caseCache[key] = changed
-                persist(key, changed.json())
+                writes += key to changed.json()
             }
         }
+        return writes
     }
+    private fun testsKey(route: Route) = "tests-${route.project}-${route.id}"
+    private fun testsJson(run: JSONObject?, rows: List<RailItem>, next: Int?) =
+        JSONObject().put("run", run).put("items", org.json.JSONArray(rows.map { it.json })).put("next", next)
 
     private fun friendly(error: Exception): String = when (error) {
         is java.net.UnknownHostException -> "This site could not be reached. Check the address and your connection."
-        is java.net.SocketTimeoutException -> "The request timed out. Please try again."
+        is java.io.InterruptedIOException -> "The request timed out. Please try again."
         is javax.net.ssl.SSLException -> "A secure connection could not be established. Check your network and device clock."
         is java.io.IOException -> "Connection interrupted. Check your internet connection and try again."
         is IllegalArgumentException, is IllegalStateException -> error.message ?: "Unable to load this page."

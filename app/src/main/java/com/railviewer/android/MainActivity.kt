@@ -43,7 +43,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import org.json.JSONArray
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
@@ -99,10 +98,12 @@ internal val LocalStatusColors = staticCompositionLocalOf<Map<Int, Int>> { empty
 fun RailViewer(model: ViewerModel = currentViewerModel()) {
     val dark = when (model.theme) { "Dark", "Midnight" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
     val view = LocalView.current
+    val connected = model.state.connected
     SideEffect {
         val window = (view.context as? android.app.Activity)?.window
         if (window != null) WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = !dark
+            // The workspace toolbar is dark in every theme; only the sign-in screen is light behind the status bar.
+            isAppearanceLightStatusBars = !dark && !connected
             isAppearanceLightNavigationBars = !dark
         }
     }
@@ -144,6 +145,7 @@ private fun ConnectionScreen(model: ViewerModel) {
                     Text("Projects, runs and test details", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             Spacer(Modifier.height(16.dp))
+            state.savedSite?.let { SavedConnection(it, state.loading, model::reconnect, model::forgetSaved) }
             Surface(shape = RoundedCornerShape(2.dp), color = MaterialTheme.colorScheme.surface, border = cardBorder()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Connect to TestRail", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -189,6 +191,26 @@ private fun ConnectionScreen(model: ViewerModel) {
     }
 }
 
+@Composable
+private fun SavedConnection(site: String, loading: Boolean, reconnect: () -> Unit, forget: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    Surface(shape = RoundedCornerShape(2.dp), color = MaterialTheme.colorScheme.surface, border = cardBorder()) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Saved workspace", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(site, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactButton(onClick = reconnect, enabled = !loading) { Text(if (loading) "Connecting…" else "Reconnect") }
+                TextButton(onClick = { confirm = true }, enabled = !loading) { Text("Remove") }
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Remove saved workspace?") },
+        text = { Text("Your saved API key and cached cases will be removed from this device.") },
+        confirmButton = { TextButton(onClick = { confirm = false; forget() }) { Text("Remove workspace") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } })
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Workspace(model: ViewerModel) {
@@ -197,10 +219,6 @@ private fun Workspace(model: ViewerModel) {
     var settings by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var savedOnly by rememberSaveable { mutableStateOf(false) }
-    var search by remember(state.route) { mutableStateOf("") }
-    var filter by remember(state.route) { mutableStateOf<Int?>(null) }
-    var sort by remember(state.route) { mutableStateOf("ID") }
-    var sortMenu by remember { mutableStateOf(false) }
     BackHandler(model.canGoBack) { model.back() }
     Scaffold(containerColor = MaterialTheme.colorScheme.background, topBar = {
         TopAppBar(title = {
@@ -231,8 +249,13 @@ private fun Workspace(model: ViewerModel) {
             }
         }
     }) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), contentAlignment = Alignment.TopCenter) {
             screenState.SaveableStateProvider("${state.route.screen}-${state.route.project}-${state.route.id}-${state.route.suite}-${if (state.route.screen == Screen.CASE) state.route.item?.id ?: 0 else 0}") {
+            // Kept per screen, so refreshing, loading more and coming back leave the view as it was.
+            var search by rememberSaveable { mutableStateOf("") }
+            var filter by rememberSaveable { mutableStateOf<Int?>(null) }
+            var sort by rememberSaveable { mutableStateOf("ID") }
+            var sortMenu by remember { mutableStateOf(false) }
             if (state.route.screen == Screen.CASES) CaseBrowser(model) else if (state.route.screen in listOf(Screen.RUNS, Screen.PLAN)) RunBrowser(model) else LazyColumn(Modifier.widthIn(max = 840.dp).fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 state.cacheNotice?.let { item { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                 state.notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) } }
@@ -255,9 +278,10 @@ private fun Workspace(model: ViewerModel) {
                             HorizontalDivider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Results & Comments", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                if (state.route.item != null) CompactButton(onClick = { model.beginEdit(EditKind.RESULT) }, enabled = !state.loading) { Text("Add result") }
+                                if (state.route.item != null && !model.runClosed) CompactButton(onClick = { model.beginEdit(EditKind.RESULT) }, enabled = !state.loading) { Text("Add result") }
                             }
                             if (state.route.item == null) Text("Open this case from a test run to see its results and comments.", style = MaterialTheme.typography.bodySmall)
+                            else if (model.runClosed) Text("This run is closed, so new results cannot be added.", style = MaterialTheme.typography.bodySmall)
                         }
                         items(state.results, key = { "result-${it.id}" }) { ResultCard(it, state.statuses) }
                         if (state.resultsLoading) item(key = "results-loading") {
@@ -442,23 +466,19 @@ private fun RunProgress(item: RailItem, state: ViewerState) {
 @Composable
 internal fun RunSummary(item: RailItem, state: ViewerState) {
     val json = item.json
-    val defaults = mapOf(1 to "passed", 2 to "blocked", 3 to "untested", 4 to "retest", 5 to "failed")
-    val counts = state.statuses.map { (id, name) ->
-        val key = state.statusNames[id]?.takeIf { it.isNotBlank() } ?: defaults[id] ?: "custom_status${id - 5}"
-        Triple(id, name, json.optInt("${key}_count"))
-    }.filter { it.third > 0 }
-    val total = json.keys().asSequence().filter { it.endsWith("_count") }.sumOf { json.optInt(it) }
+    // The same segments as the bars in the run list, so statuses and colours always agree.
+    val segments = statusSegments(item, state)
+    val total = segments.sumOf { it.count }
     val passed = json.optInt("passed_count")
-    val palette = defaultStatusColors.mapValues { Color(0xFF000000L or it.value.toLong()) }
     Surface(color = MaterialTheme.colorScheme.surface, border = cardBorder(), shape = RoundedCornerShape(2.dp)) {
         Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 androidx.compose.foundation.Canvas(Modifier.size(64.dp)) {
                     var angle = -90f
                     if (total == 0) drawCircle(Color(0xFFCCCCCC))
-                    counts.forEach { (id, _, count) ->
-                        val sweep = if (total == 0) 0f else count * 360f / total
-                        drawArc(state.statusColors[id]?.let { Color(0xFF000000L or it.toLong()) } ?: palette[id] ?: Color(0xFF7062A7), angle, sweep, useCenter = true)
+                    segments.forEach { segment ->
+                        val sweep = segment.count * 360f / total
+                        drawArc(Color(0xFF000000L or (segment.rgb.toLong() and 0xFFFFFF)), angle, sweep, useCenter = true)
                         angle += sweep
                     }
                 }
@@ -469,7 +489,7 @@ internal fun RunSummary(item: RailItem, state: ViewerState) {
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                counts.forEach { (_, label, count) -> Text("$count $label", style = MaterialTheme.typography.labelSmall) }
+                segments.forEach { Text("${it.count} ${it.label}", style = MaterialTheme.typography.labelSmall) }
             }
             json.text("description").takeIf { it.isNotBlank() }?.let { RichText(it, style = MaterialTheme.typography.bodySmall) }
         }
@@ -504,7 +524,7 @@ internal fun CaseDetail(state: ViewerState, detail: JSONObject, onEdit: () -> Un
         }
         detail.optJSONArray("custom_steps_separated")?.let { steps ->
             for (i in 0 until steps.length()) {
-                val step = steps.getJSONObject(i)
+                val step = steps.optJSONObject(i) ?: continue
                 Surface(shape = RoundedCornerShape(2.dp), color = MaterialTheme.colorScheme.surface, border = cardBorder()) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("STEP ${i + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -526,12 +546,6 @@ internal fun CaseDetail(state: ViewerState, detail: JSONObject, onEdit: () -> Un
     }
 }
 
-private fun formatField(value: Any): String = when (value) {
-    is JSONArray -> (0 until value.length()).joinToString("\n") { formatField(value.get(it)) }
-    is JSONObject -> value.keys().asSequence().joinToString("\n") { "$it: ${formatField(value.get(it))}" }
-    else -> value.toString()
-}
-
 @Composable
 private fun FieldCard(title: String, content: String) {
     Surface(shape = RoundedCornerShape(2.dp), color = MaterialTheme.colorScheme.surface, border = cardBorder()) {
@@ -548,7 +562,8 @@ internal fun ResultCard(item: RailItem, statuses: Map<Int, String>) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val date = item.json.optLong("created_on")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StatusBadge(item.status, statuses)
+                // Comments and reassignments have no status of their own.
+                if (item.status > 0) StatusBadge(item.status, statuses) else Text("Comment", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 if (date > 0) Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(date * 1000)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item.json.text("comment").takeIf { it.isNotBlank() }?.let { RichText(it) }
@@ -557,10 +572,10 @@ internal fun ResultCard(item: RailItem, statuses: Map<Int, String>) {
             }
             item.json.optJSONArray("custom_step_results")?.let { steps ->
                 for (i in 0 until steps.length()) {
-                    val step = steps.getJSONObject(i)
+                    val step = steps.optJSONObject(i) ?: continue
                     HorizontalDivider()
                     Text("Step ${i + 1}", fontWeight = FontWeight.SemiBold)
-                    StatusBadge(step.optInt("status_id"), statuses)
+                    step.optInt("status_id").takeIf { it > 0 }?.let { StatusBadge(it, statuses) }
                     listOf("content" to "Step", "expected" to "Expected", "actual" to "Actual").forEach { (key, label) ->
                         step.text(key).takeIf { it.isNotBlank() }?.let { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant); RichText(it) } }
                     }

@@ -16,6 +16,10 @@ import javax.crypto.spec.GCMParameterSpec
 /** Private, encrypted, non-backed-up data. A corrupt cache is disposable, never a sync checkpoint. */
 internal class DeviceCache(context: Context, private val suppliedKey: (() -> SecretKey)? = null) {
     private val directory = File(context.noBackupFilesDir, "case-cache-v1")
+    private val closed = mutableSetOf<String>()
+    fun open(account: String) = synchronized(closed) { closed.remove(account); Unit }
+    /** Deletes an account's data for good: a write that is still running must not bring it back. */
+    fun close(account: String) = synchronized(closed) { closed.add(account); clear(account) }
     private fun key(): SecretKey {
         suppliedKey?.let { return it() }
         val alias = "railviewer.cache.v1"
@@ -42,15 +46,18 @@ internal class DeviceCache(context: Context, private val suppliedKey: (() -> Sec
         JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
     }.getOrNull()
     fun write(account: String, scope: String, value: JSONObject) {
-        directory.mkdirs()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.ENCRYPT_MODE, key()); updateAAD("$account/$scope".toByteArray())
         }
         val encrypted = cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
         val target = file(account, scope)
-        val stream = target.startWrite()
-        try { stream.write(cipher.iv); stream.write(encrypted); target.finishWrite(stream) }
-        catch (e: Exception) { target.failWrite(stream); throw e }
+        synchronized(closed) {
+            if (account in closed) return
+            directory.mkdirs()
+            val stream = target.startWrite()
+            try { stream.write(cipher.iv); stream.write(encrypted); target.finishWrite(stream) }
+            catch (e: Exception) { target.failWrite(stream); throw e }
+        }
     }
     fun clear(account: String) {
         require(account.matches(Regex("[a-f0-9]{64}")))

@@ -34,6 +34,15 @@ class EditingRulesTest {
         assertEquals("Investigation note", payload.getString("comment"))
         assertFalse(payload.has("status_id"))
     }
+    @Test fun userFieldsShowNamesInsteadOfIds() {
+        val field = JSONObject("""{"system_name":"custom_owner","label":"Owner","type_id":7,"configs":[{"context":{"is_global":true},"options":{}}]}""")
+        val catalog = FieldCatalog(users = mapOf(7 to "Project tester"), cases = listOf(field))
+        assertEquals("Project tester", catalog.caseFields(1).single().display(7))
+    }
+    @Test fun uncheckedRequiredCheckboxDoesNotBlockSaving() {
+        val fields = listOf(FieldDefinition("comment", "Comment", 3), FieldDefinition("custom_flag", "Flag", 5, required = true))
+        assertFalse(editPayload(EditForm(EditKind.RESULT, 1, JSONObject(), fields, mapOf("comment" to "Note"))).has("custom_flag"))
+    }
     @Test fun validatesRequiredFieldsAndSerializesTypedChoices() {
         val fields = listOf(FieldDefinition("title", "Title", 1, required = true), FieldDefinition("priority_id", "Priority", 6))
         val initial = mapOf("title" to "Previous", "priority_id" to "2")

@@ -12,10 +12,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class CredentialVault(context: Context) {
+class CredentialVault(context: Context, private val suppliedKey: (() -> SecretKey)? = null) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "connection.enc"))
     private val alias = "railviewer.connection.v1"
     private fun key(): SecretKey {
+        suppliedKey?.let { return it() }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {

@@ -32,8 +32,8 @@ internal fun sectionTree(sections: List<CaseSection>): List<SectionRow> {
     return result
 }
 
-internal fun sectionDescendants(id: Int, sections: List<CaseSection>): Set<Int> {
-    val children = sections.groupBy { it.parent }
+internal fun sectionDescendants(id: Int, sections: List<CaseSection>,
+    children: Map<Int?, List<CaseSection>> = sections.groupBy { it.parent }): Set<Int> {
     val found = mutableSetOf<Int>()
     val queue = java.util.ArrayDeque<Int>().apply { add(id) }
     while (queue.isNotEmpty()) {
@@ -61,8 +61,9 @@ internal fun filteredFolderCounts(items: List<RailItem>, sections: List<CaseSect
     catalog: FieldCatalog, project: Int): Map<Int, Int> {
     val matches = browseCases(items, sections, options.copy(folder = null), catalog, project)
     val direct = matches.groupingBy { it.json.optInt("section_id") }.eachCount()
+    val children = sections.groupBy { it.parent }
     return sections.associate { section ->
-        section.id to if (options.includeChildren) sectionDescendants(section.id, sections).sumOf { direct[it] ?: 0 }
+        section.id to if (options.includeChildren) sectionDescendants(section.id, sections, children).sumOf { direct[it] ?: 0 }
             else (direct[section.id] ?: 0)
     }
 }
@@ -87,6 +88,7 @@ internal fun caseValues(json: JSONObject, key: String): Set<String> {
 internal fun browseCases(items: List<RailItem>, sections: List<CaseSection>, options: CaseBrowseOptions, catalog: FieldCatalog, project: Int): List<RailItem> {
     val folderIds = options.folder?.let { if (options.includeChildren) sectionDescendants(it, sections) else setOf(it) }
     val query = options.query.trim()
+    val idQuery = (if (query.startsWith("C", true)) query.drop(1) else query).takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
     val zone = ZoneId.systemDefault()
     fun boundary(value: String, after: Boolean): Long? = value.takeIf { it.isNotBlank() }?.let {
         val date = LocalDate.parse(it)
@@ -101,7 +103,7 @@ internal fun browseCases(items: List<RailItem>, sections: List<CaseSection>, opt
     val filtered = items.filter { item ->
         val json = item.json
         (folderIds == null || json.optInt("section_id") in folderIds) &&
-            (query.isBlank() || item.title.contains(query, true) || item.id.toString().contains(query.removePrefix("C").removePrefix("c"))) &&
+            (query.isBlank() || item.title.contains(query, true) || (idQuery != null && item.id.toString().contains(idQuery))) &&
             (options.references.isBlank() || json.text("refs").contains(options.references.trim(), true)) &&
             options.choices.all { (key, selected) -> selected.isEmpty() || caseValues(json, key).any { it in selected } } &&
             dateMatches(json, "created_on", createdStart, createdEnd) && dateMatches(json, "updated_on", updatedStart, updatedEnd)

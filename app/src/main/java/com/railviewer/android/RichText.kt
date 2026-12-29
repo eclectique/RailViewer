@@ -25,6 +25,8 @@ private val hiddenHtml = Regex("<(script|style)\\b[^>]*>.*?</\\1\\s*>", setOf(Re
 private val imageHtml = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
 private val webLink = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE)
 
+internal fun isHtml(value: String): Boolean = htmlTag.containsMatchIn(value)
+
 internal fun isWebLink(value: String): Boolean = runCatching {
     val uri = URI(value)
     uri.scheme.lowercase() in setOf("https", "http") && !uri.host.isNullOrBlank() && uri.userInfo == null
@@ -33,7 +35,7 @@ internal fun isWebLink(value: String): Boolean = runCatching {
 /** Native text only: no WebView, scripts, image downloads, or authenticated browser requests. */
 internal fun railText(content: String, linkColor: Color = Color.Unspecified,
     listener: LinkInteractionListener? = null): AnnotatedString {
-    val parsed = if (htmlTag.containsMatchIn(content)) AnnotatedString.fromHtml(
+    val parsed = if (isHtml(content)) AnnotatedString.fromHtml(
         imageHtml.replace(hiddenHtml.replace(content, ""), "[Image]")) else AnnotatedString(content)
     val start = parsed.text.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
     val end = (parsed.text.indexOfLast { !it.isWhitespace() } + 1).coerceAtLeast(start)

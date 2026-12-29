@@ -501,6 +501,7 @@ class ViewerUiTest {
         compose.onNodeWithText("Test Cases").performClick()
         compose.onNodeWithText("Checkout & payments").performClick()
         compose.onNodeWithText("Sign in with a valid account").assertExists()
+        screenshot("30-cases")
         repeat(2) { compose.onNodeWithContentDescription("Back").performClick() }
         compose.onNodeWithText("Test Runs and Releases").performClick()
         compose.onNodeWithText("November release").performScrollTo().performClick()

@@ -21,6 +21,8 @@ class DemoSource : RailSource {
             val json = JSONObject(item.json.toString())
             changed?.keys()?.forEach { key -> if (key != "id") json.put(key, changed.get(key)) }
             if (endpoint.startsWith("get_tests")) testStatuses[item.id]?.let { json.put("status_id", it) }
+            if (endpoint.startsWith("get_runs")) putCounts(json, item.id)
+            if (endpoint.startsWith("get_plans")) if (item.id == 22) putCounts(json, 13) else putCounts(json, 11, 12, 13)
             RailItem(json)
         }.filter { item -> endpoint.split('&').drop(1).all { filter ->
             when (filter.substringBefore('=')) {
@@ -29,6 +31,11 @@ class DemoSource : RailSource {
                 else -> true
             }
         } })
+    }
+    /** Run totals follow the statuses of the demo tests, including results added in this session. */
+    private fun putCounts(json: JSONObject, vararg runs: Int) {
+        val statuses = runs.flatMap { basePage("get_tests/$it", "tests", 0).items }.map { testStatuses[it.id] ?: it.status }
+        defaultStatusNames.forEach { (id, name) -> json.put("${name}_count", statuses.count { it == id }) }
     }
     private fun basePage(endpoint: String, collection: String, offset: Int): RailPage = RailPage(when {
         endpoint == "get_case_types" -> listOf(item("""{"id":1,"name":"Functionality"}"""))
@@ -59,7 +66,7 @@ class DemoSource : RailSource {
         endpoint.startsWith("get_cases") || endpoint.startsWith("get_tests") -> listOf(
             "Sign in with a valid account", "Reset a forgotten password", "Keep the basket after reopening", "Complete checkout with a saved card", "Browse with a screen reader", "Show a helpful offline message"
         ).mapIndexed { index, title ->
-            RailItem(JSONObject().put("id", if (collection == "tests") index + 101 else index + 201)
+            RailItem(JSONObject().put("id", if (collection == "tests") index + 101 + (endpoint.substringAfterLast('/').toInt() - 11) * 10 else index + 201)
                 .put("case_id", index + 201).put("title", title).put("status_id", when (endpoint) { "get_tests/13" -> 1; "get_tests/12" -> listOf(1, 1, 1, 1, 3, 4)[index]; else -> listOf(1, 5, 1, 2, 3, 4)[index] })
                 .put("section_id", listOf(20,20,30,30,40,40)[index]).put("display_order", index + 1)
                 .put("created_by", 1).put("updated_by", 1).put("created_on", 1793836800L + index * 86400).put("updated_on", 1793836800L + index * 86400)
@@ -83,8 +90,8 @@ class DemoSource : RailSource {
                 put("id", 1000 + addedResults.values.sumOf { it.size })
                 put("created_on", System.currentTimeMillis() / 1000)
                 put("test_id", id)
-                if (has("status_id")) testStatuses[id] = optInt("status_id")
-                else put("status_id", testStatuses[id] ?: 1)
+                // Like TestRail, a comment without a status has a null status and leaves the test as it was.
+                if (has("status_id")) testStatuses[id] = optInt("status_id") else put("status_id", JSONObject.NULL)
                 addedResults.getOrPut(id) { mutableListOf() }.add(RailItem(this))
             }
         }

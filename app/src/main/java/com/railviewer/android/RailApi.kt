@@ -55,7 +55,7 @@ object ApiRules {
 
     fun validateEndpoint(endpoint: String) {
         val path = endpoint.substringBefore('&')
-        require(Regex("get_(projects|statuses|case_fields|result_fields|case_types|priorities|users|(?:sections|run|runs|plans|plan|suites|cases|case|tests|results)/[1-9][0-9]*)").matches(path)) { "Unsupported read operation." }
+        require(Regex("get_(projects|statuses|case_fields|result_fields|case_types|priorities|users|(?:sections|run|runs|plans|plan|suites|cases|case|tests|results|users)/[1-9][0-9]*)").matches(path)) { "Unsupported read operation." }
         val filters = endpoint.split('&').drop(1)
         require(filters.map { it.substringBefore('=') }.distinct().size == filters.size)
         filters.forEach { filter ->
@@ -149,9 +149,11 @@ class RailApi(
             .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS).build()
     }
+    // Pages can hold megabytes of steps, so parsing stays off the caller's (main) thread too.
     override suspend fun page(endpoint: String, collection: String, offset: Int): RailPage =
-        ApiRules.parsePage(request(endpoint, offset), collection)
-    override suspend fun detail(endpoint: String): JSONObject = JSONObject(request(endpoint, null))
+        request(endpoint, offset).let { withContext(Dispatchers.Default) { ApiRules.parsePage(it, collection) } }
+    override suspend fun detail(endpoint: String): JSONObject =
+        request(endpoint, null).let { withContext(Dispatchers.Default) { JSONObject(it) } }
 
     override suspend fun write(endpoint: String, payload: JSONObject): JSONObject = JSONObject(request(endpoint, null, payload))
 

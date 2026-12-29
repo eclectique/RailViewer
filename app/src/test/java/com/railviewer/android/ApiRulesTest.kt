@@ -34,7 +34,7 @@ class ApiRulesTest {
         }
     }
     @Test fun onlyAllowsKnownReadEndpoints() {
-        listOf("get_projects", "get_statuses", "get_runs/123", "get_cases/42&suite_id=7", "get_results/9").forEach(ApiRules::validateEndpoint)
+        listOf("get_projects", "get_statuses", "get_runs/123", "get_cases/42&suite_id=7", "get_results/9", "get_users/3").forEach(ApiRules::validateEndpoint)
         listOf("add_result/1", "delete_case/1", "https://attacker.test", "get_cases/1&url=https://attacker.test", "get_case/0", "get_case/-1", "get_cases/1&suite_id=1&foo=2").forEach {
             assertThrows(IllegalArgumentException::class.java) { ApiRules.validateEndpoint(it) }
         }

@@ -19,7 +19,7 @@ data class FieldDefinition(val key: String, val label: String, val type: Int,
                 is String -> runCatching { JSONArray(raw) }.getOrNull()
                 else -> null
             }
-            val candidates = configs?.let { (0 until it.length()).map { i -> it.getJSONObject(i) } }.orEmpty()
+            val candidates = configs?.let { (0 until it.length()).mapNotNull { i -> it.optJSONObject(i) } }.orEmpty()
             val selected = candidates.firstOrNull { config ->
                 val ids = config.optJSONObject("context")?.opt("project_ids")
                 when (ids) {
@@ -43,8 +43,12 @@ data class FieldDefinition(val key: String, val label: String, val type: Int,
 
 data class FieldCatalog(val types: Map<Int, String> = emptyMap(), val priorities: Map<Int, String> = emptyMap(),
     val users: Map<Int, String> = emptyMap(), val cases: List<JSONObject> = emptyList(), val results: List<JSONObject> = emptyList()) {
-    fun caseFields(project: Int) = cases.mapNotNull { FieldDefinition.parse(it, project) }.sortedBy { it.order }
-    fun resultFields(project: Int) = results.mapNotNull { FieldDefinition.parse(it, project) }.sortedBy { it.order }
+    fun caseFields(project: Int) = definitions(cases, project)
+    fun resultFields(project: Int) = definitions(results, project)
+    /** User fields (type 7) carry no options of their own; their values are workspace user IDs. */
+    private fun definitions(fields: List<JSONObject>, project: Int) = fields.mapNotNull { FieldDefinition.parse(it, project) }
+        .map { if (it.type == 7 && it.options.isEmpty()) it.copy(options = users.mapKeys { user -> user.key.toString() }) else it }
+        .sortedBy { it.order }
 }
 
 enum class EditKind { RESULT, CASE, RUN }
@@ -58,7 +62,7 @@ internal fun editPayload(form: EditForm): JSONObject {
         val raw = form.values[field.key].orEmpty()
         val old = form.initialValues[field.key].orEmpty()
         if (form.kind != EditKind.RESULT && raw == old) continue
-        if (field.required) require(raw.isNotBlank()) { "${field.label} is required." }
+        if (field.required && field.type != 5) require(raw.isNotBlank()) { "${field.label} is required." }
         if (form.kind == EditKind.RESULT && raw.isBlank()) continue
         val value: Any = when (field.type) {
             2, 6, 7, 9 -> if (raw.isBlank()) JSONObject.NULL else raw.toIntOrNull() ?: error("${field.label} must be a number.")

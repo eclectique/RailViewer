@@ -132,6 +132,7 @@ private fun FolderTree(state: ViewerState, tree: List<SectionRow>, options: Case
             if (hiddenBelow != null) false else { if (row.section.id in options.collapsedFolders) hiddenBelow = row.depth; true }
         }
     }
+    val parents = remember(state.caseSections) { state.caseSections.mapNotNull { it.parent }.toSet() }
     Surface(modifier, color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -139,12 +140,12 @@ private fun FolderTree(state: ViewerState, tree: List<SectionRow>, options: Case
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { change(options.resetFolderView()) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.RestartAlt, "Reset folder view", Modifier.size(18.dp)) }
                 IconButton(onClick = { change(options.copy(collapsedFolders = emptySet(), collapsedGroups = emptySet())) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.UnfoldMore, "Expand all folders", Modifier.size(18.dp)) }
-                IconButton(onClick = { change(options.copy(collapsedFolders = state.caseSections.map { it.id }.toSet(), collapsedGroups = state.caseSections.map { it.id }.toSet())) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.UnfoldLess, "Collapse all folders", Modifier.size(18.dp)) }
+                IconButton(onClick = { change(options.copy(collapsedFolders = state.caseSections.map { it.id }.toSet(), collapsedGroups = state.caseSections.map { it.id }.toSet() + 0)) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.UnfoldLess, "Collapse all folders", Modifier.size(18.dp)) }
             }
             LazyColumn(Modifier.weight(1f)) {
                 items(visible, key = { it.section.id }) { row ->
                     val section = row.section
-                    val children = state.caseSections.any { it.parent == section.id }
+                    val children = section.id in parents
                     Surface(color = if (options.folder == section.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
                         Row(Modifier.fillMaxWidth().padding(start = (row.depth.coerceAtMost(8) * 12).dp), verticalAlignment = Alignment.CenterVertically) {
                             if (children) IconButton(onClick = { change(options.copy(collapsedFolders = options.collapsedFolders.toggle(section.id))) }, Modifier.size(32.dp)) {
