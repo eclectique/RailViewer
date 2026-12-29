@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- The app can update itself. Once a day it asks GitHub whether a newer version is published and offers it on the project list; *Later* hides that version.
+- *Settings → Updates* checks on request and turns the daily check off. The connection screen has *Check for updates* too.
+- A downloaded update is installed only if its size and SHA-256 match the published release and it is signed with the same key as the installed app. Android still asks you to confirm.
+- Settings open at full height, so nothing is hidden below the edge.
+
+Versions up to 0.4.4 have no updater, so 0.5.0 has to be installed by hand once. Your saved workspace is kept.
+
 ## 0.4.4
 
 **Editing**

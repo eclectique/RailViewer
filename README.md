@@ -6,7 +6,7 @@ your phone, read steps and results, and add a result or comment without opening 
 **[Download the latest APK](https://github.com/eclectique/RailViewer/releases/latest)** · [Changelog](CHANGELOG.md)
 
 - Android 8.0 or newer, about 1.5 MB, interface in English
-- Talks only to your own TestRail workspace: no ads, no analytics, no server in between
+- Talks only to your own TestRail workspace, and to GitHub to look for updates: no ads, no analytics, no server in between
 - Built-in demo workspace, so you can look around without an account
 
 | Runs and releases | Run details | Case, steps and results | Case folders | Midnight theme |
@@ -41,6 +41,10 @@ Rail Viewer is a personal project. It is not made, endorsed or supported by Test
 - Edit a case (title, type, priority, references, estimate, custom fields and steps) or the name, description and references of an open run.
 - A change is sent once, when you tap the button. If it cannot be confirmed, the app says so instead of sending it again.
 
+**Updates**
+- Once a day the app looks for a newer release here on GitHub and offers to install it. You can also check by hand or turn this off in *Settings*.
+- An update is installed only if it matches the published SHA-256 and is signed with the same key as the installed app, and Android asks you first.
+
 **Everything else**
 - Only new and changed cases are fetched when a suite is reopened; *Refresh* reloads everything.
 - Light, dark and midnight themes, and a side-by-side layout for folders and cases on wide screens.
@@ -53,6 +57,9 @@ Rail Viewer is a personal project. It is not made, endorsed or supported by Test
 
 Or tap **Explore demo** to try the app with sample data. The demo never contacts TestRail.
 
+From version 0.5.0 on, later versions can be installed from inside the app. The first time, Android asks you to allow installs from Rail Viewer.
+To update from 0.4.4 or older, install the new APK over the old one; your saved workspace is kept.
+
 Each release page lists the SHA-256 of its APK. Releases are signed with the certificate
 `51adbe5b53933c926ab0b35acdf9da7552e61fa7cebcf9d213a9972bf6371543` (SHA-256).
 
@@ -60,7 +67,8 @@ Each release page lists the SHA-256 of its APK. Releases are signed with the cer
 
 - The API key is encrypted with a key held in Android Keystore (AES-GCM). Saved cases and runs are encrypted with a separate one.
 - Both stay on the device, outside Android's backup and device transfer. *Disconnect workspace* deletes them.
-- Only HTTPS is used, redirects are refused, and the app can call nothing but a fixed list of API methods. Only three of them write: `add_result`, `update_case` and `update_run`.
+- Only HTTPS is used. Requests to TestRail follow no redirects and can call nothing but a fixed list of API methods. Only three of them write: `add_result`, `update_case` and `update_run`.
+- The update check is a plain request to GitHub's public API with the app's version. It never includes your email, key or workspace address.
 - Connection error reports contain no email, key or server response.
 
 ## Limitations
@@ -84,6 +92,7 @@ Each release page lists the SHA-256 of its APK. Releases are signed with the cer
 | Folder tree, search, filters and sorting | [`CaseBrowseRules.kt`](app/src/main/java/com/railviewer/android/CaseBrowseRules.kt), [`CaseBrowser.kt`](app/src/main/java/com/railviewer/android/CaseBrowser.kt) |
 | Runs, plans and status bars | [`RunBrowser.kt`](app/src/main/java/com/railviewer/android/RunBrowser.kt) |
 | Custom fields and edit forms | [`FieldCatalog.kt`](app/src/main/java/com/railviewer/android/FieldCatalog.kt), [`RailControls.kt`](app/src/main/java/com/railviewer/android/RailControls.kt) |
+| Update check, download and verification | [`AppUpdate.kt`](app/src/main/java/com/railviewer/android/AppUpdate.kt), [`UpdateModel.kt`](app/src/main/java/com/railviewer/android/UpdateModel.kt) |
 | Demo workspace | [`DemoSource.kt`](app/src/main/java/com/railviewer/android/DemoSource.kt) |
 
 The app is written in Kotlin with Jetpack Compose; OkHttp is its only networking library.
@@ -103,4 +112,5 @@ workspace. Rendered screens are written to `app/build/reports/screenshots`.
 
 On Windows, `scripts/package-release.ps1` tests, builds and signs a release APK (PowerShell 7). The first run creates a signing key in the
 ignored `.private` folder; back it up, because updates have to be signed with the same key. An APK signed with your key cannot be
-installed over an official one.
+installed over an official one, and it refuses official updates for the same reason. To publish your own updates, change the repository in
+`AppUpdate.kt`.

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.json.JSONObject
 import java.text.DateFormat
@@ -95,10 +96,17 @@ private fun currentViewerModel(): ViewerModel {
 internal val LocalStatusColors = staticCompositionLocalOf<Map<Int, Int>> { emptyMap() }
 
 @Composable
-fun RailViewer(model: ViewerModel = currentViewerModel()) {
+private fun currentUpdateModel(): UpdateModel {
+    val app = LocalContext.current.applicationContext as android.app.Application
+    return viewModel(factory = remember(app) { androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory(app) })
+}
+
+@Composable
+internal fun RailViewer(model: ViewerModel = currentViewerModel(), updates: UpdateModel = currentUpdateModel()) {
     val dark = when (model.theme) { "Dark", "Midnight" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
     val view = LocalView.current
     val connected = model.state.connected
+    LifecycleStartEffect(updates) { updates.checkIfDue(); onStopOrDispose { } }
     SideEffect {
         val window = (view.context as? android.app.Activity)?.window
         if (window != null) WindowCompat.getInsetsController(window, view).apply {
@@ -111,7 +119,7 @@ fun RailViewer(model: ViewerModel = currentViewerModel()) {
         typography = CompactTypography, shapes = Shapes(extraSmall = RoundedCornerShape(2.dp), small = RoundedCornerShape(2.dp), medium = RoundedCornerShape(2.dp), large = RoundedCornerShape(2.dp), extraLarge = RoundedCornerShape(2.dp))) {
         CompositionLocalProvider(LocalStatusColors provides model.state.statusColors, LocalMinimumInteractiveComponentSize provides 40.dp) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                if (model.state.connected) Workspace(model) else ConnectionScreen(model)
+                if (model.state.connected) Workspace(model, updates) else ConnectionScreen(model, updates)
             }
             EditorScreen(model)
         }
@@ -126,7 +134,7 @@ private fun BrandMark(size: Int = 56) {
 }
 
 @Composable
-private fun ConnectionScreen(model: ViewerModel) {
+private fun ConnectionScreen(model: ViewerModel, updates: UpdateModel) {
     var site by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     // The API key is deliberately excluded from saved instance state.
@@ -145,6 +153,7 @@ private fun ConnectionScreen(model: ViewerModel) {
                     Text("Projects, runs and test details", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             Spacer(Modifier.height(16.dp))
+            if (updates.announced) { UpdateCard(updates, canPostpone = true); Spacer(Modifier.height(10.dp)) }
             state.savedSite?.let { SavedConnection(it, state.loading, model::reconnect, model::forgetSaved) }
             Surface(shape = RoundedCornerShape(2.dp), color = MaterialTheme.colorScheme.surface, border = cardBorder()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -185,7 +194,10 @@ private fun ConnectionScreen(model: ViewerModel) {
                 Text("API key encrypted on this device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.height(8.dp))
-            Text("Rail Viewer is an independent TestRail client.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Rail Viewer ${BuildConfig.VERSION_NAME} is an independent TestRail client.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            // Reachable without a connection, in case an update is what makes connecting work again.
+            if (!updates.announced) { if (updates.available == null) CheckForUpdates(updates) else UpdateCard(updates, canPostpone = false) }
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -213,7 +225,7 @@ private fun SavedConnection(site: String, loading: Boolean, reconnect: () -> Uni
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Workspace(model: ViewerModel) {
+private fun Workspace(model: ViewerModel, updates: UpdateModel) {
     val state = model.state
     val screenState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var settings by remember { mutableStateOf(false) }
@@ -266,6 +278,7 @@ private fun Workspace(model: ViewerModel) {
                         else if (state.route.item?.json?.optBoolean("is_completed") == true) Text("Closed", style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                if (state.route.screen == Screen.PROJECTS && updates.announced) item(key = "update") { UpdateCard(updates, canPostpone = true) }
                 if (state.route.screen == Screen.PROJECTS) item {
                     Text(if (savedOnly) "Saved projects" else "Your projects", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
@@ -361,8 +374,8 @@ private fun Workspace(model: ViewerModel) {
             }
         }
     }
-    if (settings) ModalBottomSheet(onDismissRequest = { settings = false }, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (settings) ModalBottomSheet(onDismissRequest = { settings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 TextButton(onClick = { settings = false }) { Text("Done") }
@@ -376,6 +389,8 @@ private fun Workspace(model: ViewerModel) {
                 Icon(Icons.AutoMirrored.Rounded.Logout, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(if (state.demo) "Connect my workspace" else "Disconnect workspace")
             }
             Text("Cases are saved on this device and checked for new or changed cases when opened. Refresh reloads the full list, including removals and moves between suites.", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            UpdateSettings(updates)
             Text("Rail Viewer ${BuildConfig.VERSION_NAME} · Independent TestRail client", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

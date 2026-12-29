@@ -10,8 +10,8 @@ android {
         applicationId = "com.railviewer.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.4.4"
+        versionCode = 10
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }
@@ -26,7 +26,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // No test may look for updates on the real GitHub by accident.
+        unitTests.all { it.systemProperty("railviewer.noNetwork", "true") }
+    }
 }
 
 dependencies {
